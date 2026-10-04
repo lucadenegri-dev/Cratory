@@ -559,9 +559,12 @@ that parameter is the only door AI curation could come through, and a test monke
 the whole curation module to prove nothing knocks on it. The proposals become ordinary
 rows in a single revision, so one undo reopens the gap.
 
-The frontend's `/sets/manual?id=…` (three panels: material, path, detail, with the
-bench and the reserve under the path, and the incoming/outgoing passage inside the
-detail) and the list at `/sets` route by `kind`. A row's
+The frontend's `/sets/manual?id=…` (two panels: material and path, with the
+bench and the reserve under the path; each path row carries its track's BPM, key,
+genre and length and plays from there) and the list at `/sets` route by `kind`.
+The detail panel went on 2026-10-05, and with it the interface for alternatives,
+passage notes, "play it at" and the gap note: the API and the `prep` export still
+carry them, the page no longer edits them. A row's
 up/down arrows move it inside its own sequence, so they stop at its edges: crossing a
 boundary means moving the sequence itself. See
 `docs/superpowers/specs/2026-09-15-set-builder-workbench.md` for the staged plan.

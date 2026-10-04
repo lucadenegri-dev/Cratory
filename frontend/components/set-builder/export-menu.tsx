@@ -6,11 +6,18 @@ import { exportManualSet, errText, type ManualSet } from "@/lib/api";
 import { Button, Modal } from "@/components/ui";
 import { useT } from "@/lib/i18n";
 
-type Formato = "text" | "csv" | "markdown" | "m3u8" | "prep" | "reserve";
+type Formato = "text" | "csv" | "markdown" | "m3u8" | "prep" | "reserve" | "reserve_m3u8";
 
 const ESTENSIONI: Record<Formato, string> = {
   text: "txt", csv: "csv", markdown: "md", m3u8: "m3u8", prep: "md", reserve: "md",
+  reserve_m3u8: "m3u8",
 };
+
+/** I formati della riserva: il file porta un nome suo. Rekordbox chiama la
+ *  playlist importata come il file, e la riserva non deve chiamarsi come il set;
+ *  vale anche per l'elenco in Markdown, che altrimenti avrebbe lo stesso nome
+ *  della scheda di preparazione. */
+const DELLA_RISERVA: ReadonlySet<Formato> = new Set(["reserve", "reserve_m3u8"]);
 
 type Props = { set: ManualSet };
 
@@ -30,6 +37,7 @@ export function ExportMenu({ set }: Props) {
     ["m3u8", t.sets.manual.exportFormatM3u8],
     ["prep", t.sets.manual.exportFormatPrep],
     ["reserve", t.sets.manual.exportFormatReserve],
+    ["reserve_m3u8", t.sets.manual.exportFormatReserveM3u8],
   ];
 
   const chiedi = async (f: Formato) => {
@@ -44,7 +52,8 @@ export function ExportMenu({ set }: Props) {
     const blob = new Blob([testo], { type: "text/plain" });
     const a = document.createElement("a");
     a.href = URL.createObjectURL(blob);
-    a.download = `${set.name}.${ESTENSIONI[formato]}`;
+    const nome = DELLA_RISERVA.has(formato) ? t.sets.manual.reserveFileName(set.name) : set.name;
+    a.download = `${nome}.${ESTENSIONI[formato]}`;
     a.click();
     URL.revokeObjectURL(a.href);
   };

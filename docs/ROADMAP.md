@@ -26,16 +26,21 @@ endpoints, `docs/API.md`.
   `analysis_*` fields and reaches the canonical fields only through an explicit
   apply). `energy` is a deterministic derivative (estimated from BPM+genre, or
   computed from the audio itself). Cratory never asks an AI for BPM or key.
-- **Set Builder.** A hand-built workbench over owned tracks: named sequences, a
-  bench, alternatives, reserves, deliberate gaps, per-row and per-passage notes,
-  undo and redo. The deterministic engine is a tool inside it — "fill this gap"
+- **Set Builder.** A hand-built workbench over owned tracks, in two columns —
+  material and path, each path row with BPM, key, genre and length and its own
+  play button: named sequences, a bench, reserves, deliberate gaps, undo and redo.
+  The detail column went on 2026-10-05, so alternatives, passage notes and "play
+  it at" are no longer edited from the page; the API and the preparation sheet
+  still carry them. The deterministic engine is a tool inside it — "fill this gap"
   runs a beam search over the material between the two tracks beside a gap — and
   the scoring behind each passage, which reports the pitch needed as a signed
-  percentage and says "unknown" rather than inventing a neutral score. No AI
+  percentage (in the preparation sheet) and says "unknown" rather than inventing
+  a neutral score. No AI
   touches a set (the generator and its curation stage were removed 2026-09-19). A
   personal 1–3 `rating` gives a small tie-break bonus and keeps a system "Top"
   playlist in sync with every track voted 3. Export as text, CSV, Markdown or
-  M3U8, plus a preparation sheet and the reserves. The material sorts by key (on
+  M3U8, plus a preparation sheet and the reserves, as a list or as a second
+  Rekordbox M3U8. The material sorts by key (on
   the Camelot wheel), BPM or date added to the playlist, and filters by a BPM range
   and an exact key, all in the browser.
 - **Transitions & gap analysis.** `/api/transitions` classifies a pair of tracks

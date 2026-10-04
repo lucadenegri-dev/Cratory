@@ -7,7 +7,7 @@ coincide con cio' che esporto» e' vero per costruzione e non per disciplina.
 Tutto legge il PERCORSO RISOLTO (`manual_set.resolved_path`): banco, riserva e
 alternative non sono il set. Le due eccezioni sono dichiarate: la scheda di
 preparazione mostra anche alternative e varchi, perche' servono in cabina, e
-l'export "reserve" e' fatto apposta per la riserva.
+gli export "reserve" e "reserve_m3u8" sono fatti apposta per la riserva.
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ from app.services.manual_set import (
     blocks_of, pair_note_map, path_rows, reserve_rows, resolved_path, set_duration,
 )
 
-MANUAL_FORMATS = ("text", "csv", "markdown", "m3u8", "prep", "reserve")
+MANUAL_FORMATS = ("text", "csv", "markdown", "m3u8", "prep", "reserve", "reserve_m3u8")
 
 _IGNOTO = "—"
 
@@ -139,6 +139,15 @@ def _render_reserve(setlist: Setlist, lang: str) -> str:
     return "\n".join(righe)
 
 
+def _render_reserve_m3u8(setlist: Setlist, lang: str) -> str:
+    """La riserva come playlist Rekordbox, da importare accanto a quella del set:
+    in cabina le tracce di scorta stanno gia' sulla chiavetta. Stesse regole
+    dell'M3U8 del percorso: solo chi ha un file, e il conto di chi resta fuori."""
+    righe = [r for r in reserve_rows(setlist) if r.track is not None]
+    posseduti = [r.track for r in righe if r.track.local_path]
+    return render_m3u8(posseduti, len(righe))
+
+
 _RENDERERS = {
     "text": (_render_text, "text/plain"),
     "csv": (_render_csv, "text/csv"),
@@ -146,6 +155,7 @@ _RENDERERS = {
     "m3u8": (_render_m3u8, "audio/x-mpegurl"),
     "prep": (_render_prep, "text/markdown"),
     "reserve": (_render_reserve, "text/markdown"),
+    "reserve_m3u8": (_render_reserve_m3u8, "audio/x-mpegurl"),
 }
 
 

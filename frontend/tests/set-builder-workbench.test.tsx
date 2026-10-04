@@ -6,7 +6,6 @@ const api = vi.hoisted(() => ({
   getMaterial: vi.fn(),
   insertRows: vi.fn(),
   moveRow: vi.fn(),
-  patchRow: vi.fn(),
   removeRow: vi.fn(),
   apiDelete: vi.fn(),
   renameSet: vi.fn(),
@@ -87,46 +86,58 @@ describe("set manuale: il gesto base", () => {
     expect(screen.getAllByText("nel set").length).toBeGreaterThan(0);
   });
 
-  it("mostra 'sconosciuto' sui dati mancanti, e la durata quando c'e'", async () => {
-    api.getManualSet.mockResolvedValue(set(1, [{ id: 10, track: track(2) }]));
+  it("la riga del percorso porta BPM, tonalita', genere e durata, con «sconosciuto» dove mancano", async () => {
+    // Dal 2026-10-05 il dettaglio non c'e' piu': i dati della traccia li porta
+    // la riga stessa, come nel materiale.
+    api.getManualSet.mockResolvedValue(set(1, [
+      { id: 10, track: track(2) },
+      { id: 11, track: track(1, { genre: "Deep House", duration_seconds: 412 }) },
+    ]));
     mount();
-    // La riga del percorso e' un <button>; nel materiale la stessa traccia non lo e'.
-    const inPath = (await screen.findAllByText(/Traccia 2/)).find((el) => el.closest("button"));
-    fireEvent.click(inPath!);
-    const detail = within(screen.getByTestId("detail-panel"));
-    // Tre celle su quattro sono vuote nel fixture (bpm, camelot, genere): il
-    // denominatore conta, perche' con un numero piu' alto il test passerebbe
-    // anche se una cella smettesse di comparire del tutto.
-    expect((await detail.findAllByText("sconosciuto")).length).toBe(3);
-    // La quarta ha un valore, e non dice "sconosciuto" ma il tempo formattato.
-    expect(detail.getByText("Genere")).toBeTruthy();
-    expect(detail.getByText("Durata")).toBeTruthy();
-    expect(detail.getByText("5:00")).toBeTruthy();
+    const percorso = await screen.findByTestId("path-panel");
+    const riga = (id: number) => within(percorso.querySelector(`li[data-row="${id}"]`) as HTMLElement);
+    // La traccia 2 non ha ne' BPM ne' tonalita': due «sconosciuto», non tre —
+    // il genere assente non si dichiara (come nel materiale), e il conto esatto
+    // e' cio' che lo dimostra.
+    await waitFor(() => expect(riga(10).getAllByText("sconosciuto").length).toBe(2));
+    expect(riga(10).getByText("5:00")).toBeTruthy();
+    expect(riga(11).getByText("Deep House")).toBeTruthy();
+    expect(riga(11).getByText("6:52")).toBeTruthy();
+    expect(riga(11).queryByText("sconosciuto")).toBeNull();
   });
 
-  it("su una traccia non c'e' l'appunto di riga: lo dicono i passaggi", async () => {
-    // Dal 2026-09-19 «Il tuo appunto» resta solo sui varchi (vedi il test dopo).
-    api.getManualSet.mockResolvedValue(set(1, [{ id: 10, track: track(2) }]));
+  it("le tracce del percorso si ascoltano dalla riga, un varco no", async () => {
+    api.getManualSet.mockResolvedValue(set(1, [
+      { id: 10, track: track(1) }, { id: 11, track: null },
+    ]));
     mount();
-    const inPath = (await screen.findAllByText(/Traccia 2/)).find((el) => el.closest("button"));
-    fireEvent.click(inPath!);
-    await screen.findByTestId("detail-panel");
-    expect(screen.queryByPlaceholderText(/Entra sul break/)).toBeNull();
+    const percorso = await screen.findByTestId("path-panel");
+    const riga = (id: number) => within(percorso.querySelector(`li[data-row="${id}"]`) as HTMLElement);
+    await waitFor(() => expect(riga(10).getByLabelText("Ascolta")).toBeTruthy());
+    expect(riga(11).queryByLabelText("Ascolta")).toBeNull();
   });
 
-  it("salva l'appunto del varco al blur", async () => {
-    // Un varco non produce passaggi: questo campo e' l'unico posto in cui
-    // scriverci sopra, ed e' cio' che l'export stampa accanto al varco.
-    api.getManualSet.mockResolvedValue(set(1, [{ id: 10, track: null }]));
-    api.patchRow.mockResolvedValue(set(2, [{ id: 10, track: null }]));
+  it("non c'e' piu' la colonna del dettaglio", async () => {
+    api.getManualSet.mockResolvedValue(set(1, [{ id: 10, track: track(1) }]));
     mount();
-    const percorso = within(await screen.findByTestId("path-panel"));
-    fireEvent.click(percorso.getByRole("button", { name: /Varco/ }));
-    const area = await screen.findByPlaceholderText(/Entra sul break/);
-    fireEvent.change(area, { target: { value: "apre bene" } });
-    fireEvent.blur(area);
-    await waitFor(() => expect(api.patchRow).toHaveBeenCalledWith(7, 10, { expected_revision: 1, note: "apre bene" }));
-    expect(await screen.findByText("Salvato")).toBeTruthy();
+    await screen.findByTestId("path-panel");
+    expect(screen.queryByText("Dettaglio")).toBeNull();
+    expect(screen.queryByTestId("detail-panel")).toBeNull();
+    // Senza dettaglio non c'e' una riga «aperta» a cui attaccare una candidata.
+    expect(screen.queryByTitle("Tieni come alternativa")).toBeNull();
+  });
+
+  it("nel materiale una traccia gia' nel set si distingue dalle altre", async () => {
+    api.getMaterial.mockResolvedValue(material([1]));
+    mount();
+    const materiale = await screen.findByTestId("material-panel");
+    await within(materiale).findByText(/Traccia 1/);
+    const righe = Array.from(materiale.querySelectorAll("li"));
+    const nelSet = righe.find((li) => li.textContent?.includes("Traccia 1")) as HTMLElement;
+    const fuori = righe.find((li) => li.textContent?.includes("Traccia 2")) as HTMLElement;
+    expect(nelSet.dataset.inSet).toBe("true");
+    expect(fuori.dataset.inSet).toBeUndefined();
+    expect(within(nelSet).getByText("nel set")).toBeTruthy();
   });
 
   it("su 409 mostra il conflitto e Ricarica rilegge il set", async () => {

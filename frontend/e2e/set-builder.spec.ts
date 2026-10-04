@@ -26,7 +26,7 @@ async function seminaTracce(request: import("@playwright/test").APIRequestContex
   return { playlistId: report.playlist_id as number, trackIds: tracce.map((t: { id: number }) => t.id) };
 }
 
-test("alternative e riserva sopravvivono al ricaricamento", async ({ page, request }) => {
+test("la riserva sopravvive al ricaricamento e si esporta per Rekordbox", async ({ page, request }) => {
   const { playlistId, trackIds } = await seminaTracce(request, 4);
 
   // Set dalla playlist appena creata, con due tracce già nel percorso: la pagina
@@ -40,34 +40,27 @@ test("alternative e riserva sopravvivono al ricaricamento", async ({ page, reque
 
   await page.goto(`/sets/manual?id=${set.id}`);
   // Nel percorso: la stessa traccia compare anche fra il materiale, che elenca
-  // pure quelle già nel set.
+  // pure quelle già nel set — e le segna.
   await expect(page.getByTestId("path-panel").getByText("Traccia 0")).toBeVisible();
-
-  // Seleziona la prima riga del percorso, poi tieni la terza traccia come sua
-  // candidata: il comando compare sulle righe del materiale solo con una riga
-  // selezionata, perché senza non avrebbe un punto a cui attaccarla.
-  await page.getByTestId("path-panel").getByRole("button", { name: /Traccia 0/ }).click();
-  const rigaMateriale = page.getByTestId("material-panel").locator("li")
-    .filter({ hasText: "Traccia 2" });
-  await rigaMateriale.getByTitle("Tieni come alternativa").click();
-  await expect(page.getByTestId("detail-panel").getByText("Traccia 2")).toBeVisible();
-
-  // Sceglila: diventa attiva e la precedente resta fra le candidate.
-  await page.getByTestId("detail-panel").getByRole("button", { name: "Usa" }).click();
-  await expect(page.getByTestId("path-panel").getByText("Traccia 2")).toBeVisible();
-  await expect(page.getByTestId("detail-panel").getByText("Traccia 0")).toBeVisible();
+  await expect(page.getByTestId("material-panel").locator("li[data-in-set]")).toHaveCount(2);
 
   // Metti da parte la quarta traccia.
   await page.getByTestId("material-panel").locator("li").filter({ hasText: "Traccia 3" })
     .getByTitle("Metti da parte per la serata").click();
   await expect(page.getByTestId("reserve-panel").getByText("Traccia 3")).toBeVisible();
 
-  // Ricarica: percorso, candidate e riserva sono ancora lì.
+  // Ricarica: percorso e riserva sono ancora lì.
   await page.reload();
-  await expect(page.getByTestId("path-panel").getByText("Traccia 2")).toBeVisible();
+  await expect(page.getByTestId("path-panel").getByText("Traccia 0")).toBeVisible();
   await expect(page.getByTestId("reserve-panel").getByText("Traccia 3")).toBeVisible();
-  await page.getByTestId("path-panel").getByRole("button", { name: /Traccia 2/ }).click();
-  await expect(page.getByTestId("detail-panel").getByText("Traccia 0")).toBeVisible();
+
+  // La riserva in M3U8: le tracce seminate non hanno un file, quindi la
+  // playlist resta vuota e lo dichiara, invece di fallire o tacere.
+  await page.getByRole("button", { name: "Esporta" }).click();
+  await page.getByText("Riserva M3U8 (Rekordbox)").click();
+  const anteprima = page.getByTestId("export-preview");
+  await expect(anteprima).toContainText("#EXTM3U");
+  await expect(anteprima).toContainText("1 tracce senza file locale non incluse");
 });
 
 test("sequenze, banco e annulla sopravvivono al ricaricamento", async ({ page, request }) => {
@@ -107,66 +100,6 @@ test("sequenze, banco e annulla sopravvivono al ricaricamento", async ({ page, r
   await page.reload();
   await expect(page.getByTestId("path-panel").locator("li")).toHaveCount(4);
   await expect(page.getByTestId("path-panel").locator("section")).toHaveCount(1);
-});
-
-test("l'appunto di un passaggio non si trasferisce e non si perde", async ({ page, request }) => {
-  const { playlistId, trackIds } = await seminaTracce(request, 3);
-  const creato = await request.post("/api/sets/manual", { data: { playlist_ids: [playlistId] } });
-  expect(creato.ok()).toBeTruthy();
-  const set = await creato.json();
-  await request.post(`/api/sets/${set.id}/rows`, {
-    data: { expected_revision: 0, track_ids: [trackIds[0], trackIds[1]] },
-  });
-
-  await page.goto(`/sets/manual?id=${set.id}`);
-  const percorso = page.getByTestId("path-panel");
-  await expect(percorso.getByText("Traccia 0")).toBeVisible();
-
-  // Sulla seconda riga, l'appunto del passaggio che ci arriva.
-  await percorso.getByRole("button", { name: /Traccia 1/ }).click();
-  const appunto = page.getByTestId("transition-panel-in")
-    .getByPlaceholder("Come ci entro, cosa taglio…");
-  await appunto.fill("entra sul break");
-  // Il blur fa PARTIRE il salvataggio, non lo compie: la PUT e' asincrona.
-  // Gli altri ricaricamenti di questo file sono preceduti da un'attesa
-  // sull'interfaccia (una pastiglia che compare, una sezione che sparisce) che
-  // di fatto aspetta la risposta; qui no, perche' la casella mostra gia' il
-  // testo digitato e non c'e' niente di nuovo da aspettare a schermo. Senza
-  // questa attesa la GET del ricaricamento puo' arrivare al server PRIMA che
-  // la PUT abbia scritto, e la pagina riparte dal documento di prima, con
-  // l'appunto vuoto e la revisione vecchia — da li' in poi la prima mutazione
-  // prende 409 e la riga non se ne va. Coi worker in parallelo il backend
-  // rallenta e la corsa la vinceva il ricaricamento.
-  const salvato = page.waitForResponse((r) =>
-    r.request().method() === "PUT" && r.url().includes("/pair-notes") && r.ok());
-  await appunto.blur();
-  await salvato;
-
-  // Salvato davvero: sopravvive al ricaricamento.
-  await page.reload();
-  await page.getByTestId("path-panel").getByRole("button", { name: /Traccia 1/ }).click();
-  await expect(page.getByTestId("transition-panel-in")
-    .getByPlaceholder("Come ci entro, cosa taglio…")).toHaveValue("entra sul break");
-
-  // Tolgo la prima traccia: quel passaggio non esiste piu'.
-  const prima = page.getByTestId("path-panel").locator("li").filter({ hasText: "Traccia 0" });
-  await prima.getByTitle("Togli dal percorso").click();
-  await expect(page.getByTestId("path-panel").locator("li")).toHaveCount(1);
-  await page.getByTestId("path-panel").getByRole("button", { name: /Traccia 1/ }).click();
-  await expect(page.getByTestId("transition-panel-in")).toHaveCount(0);
-
-  // La rimetto: «Aggiungi al percorso» la mette in coda, quindi la coppia
-  // sarebbe 1->0, che di suo non ha appunto. La riporto davanti e la coppia
-  // 0->1 ritrova il suo: era legato alle tracce, non alle righe.
-  await page.getByTestId("material-panel").locator("li").filter({ hasText: "Traccia 0" })
-    .getByTitle("Aggiungi al percorso").click();
-  await expect(page.getByTestId("path-panel").locator("li")).toHaveCount(2);
-  await page.getByTestId("path-panel").locator("li").filter({ hasText: "Traccia 0" })
-    .getByTitle("Su").click();
-  await expect(page.getByTestId("path-panel").locator("li").first()).toContainText("Traccia 0");
-  await page.getByTestId("path-panel").getByRole("button", { name: /Traccia 0/ }).click();
-  await expect(page.getByTestId("transition-panel-out")
-    .getByPlaceholder("Come ci entro, cosa taglio…")).toHaveValue("entra sul break");
 });
 
 test("il varco si fa riempire dal generatore, e la scheda di preparazione lo racconta", async ({ page, request }) => {

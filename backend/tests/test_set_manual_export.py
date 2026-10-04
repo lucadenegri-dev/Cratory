@@ -99,6 +99,30 @@ def test_l_export_delle_riserve_elenca_solo_quelle(client_db):
     assert "T0" not in corpo
 
 
+def test_la_riserva_si_esporta_anche_per_rekordbox(client_db):
+    """La riserva in M3U8: Rekordbox la importa come playlist a parte, accanto a
+    quella del set. Solo le tracce di riserva, solo quelle con un file."""
+    client, db = client_db
+    sid, t = _set_ricco(client, db)
+    senza_file = Track(source_type="spotify", title="T4", artist="A4", bpm=124.0,
+                       camelot_key="8A", duration_seconds=300, has_local_file=False)
+    db.add(senza_file)
+    db.commit()
+    rev = client.get(f"/api/sets/{sid}/manual").json()["revision"]
+    r = client.post(f"/api/sets/{sid}/rows", json={
+        "expected_revision": rev, "track_ids": [senza_file.id], "reserve": True})
+    assert r.status_code == 200, r.text
+    r = client.post(f"/api/sets/{sid}/export?format=reserve_m3u8")
+    assert r.status_code == 200, r.text
+    assert r.headers["content-type"].startswith("audio/x-mpegurl")
+    corpo = r.text
+    assert corpo.startswith("#EXTM3U")
+    assert "/lib/t2.mp3" in corpo                     # la riserva c'e'
+    assert "/lib/t0.mp3" not in corpo                 # il percorso no
+    assert "/lib/t3.mp3" not in corpo                 # l'alternativa nemmeno
+    assert "1 tracce senza file locale" in corpo      # T4 resta fuori, e lo dice
+
+
 def test_un_formato_sconosciuto_si_rifiuta(client_db):
     client, db = client_db
     sid, _ = _set_ricco(client, db)
@@ -124,5 +148,6 @@ def test_i_formati_del_generato_non_cambiano(client_db):
         assert r.status_code == 200, (fmt, r.text)
         assert "G" in r.text
     # I formati nuovi sono del banco: su un generato non hanno senso.
-    r = client.post(f"/api/sets/{s.id}/export?format=prep")
-    assert r.status_code == 422 and r.json()["detail"]["code"] == "set_format_not_available"
+    for fmt in ("prep", "reserve", "reserve_m3u8"):
+        r = client.post(f"/api/sets/{s.id}/export?format={fmt}")
+        assert r.status_code == 422 and r.json()["detail"]["code"] == "set_format_not_available", fmt

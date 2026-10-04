@@ -151,6 +151,19 @@ described in `CLAUDE.md`.
   nell'ordine che si vede. Erano i filtri BPM e tonalità della spec del banco,
   mai fatti fino a qui.
 
+- **Banco a due colonne, riserva per Rekordbox (2026-10-05).** Via la colonna del
+  dettaglio e tutto ciò che conteneva: alternative e confronto, appunti dei
+  passaggi, «la suono a» e appunto del varco non si modificano più dalla pagina
+  (API, dati e scheda di preparazione restano com'erano), e con loro sparisce dal
+  materiale «Tieni come alternativa», che aveva senso solo con una riga aperta. Lo
+  spazio va a materiale e percorso; ogni riga del percorso porta BPM, tonalità,
+  genere (quando c'è) e durata, e si ascolta da lì come nel materiale, nell'ordine
+  del percorso. Nel materiale una traccia già nel set ha filetto d'inchiostro,
+  fondo rialzato, titolo in grassetto e pastiglia «nel set» invertita. Nuovo
+  export `reserve_m3u8`: la riserva come playlist Rekordbox, solo le tracce con un
+  file e il conto di chi resta fuori; il file si scarica come «<set> (riserva)»,
+  perché Rekordbox dà alla playlist il nome del file.
+
 - **Impostazioni in cinque sezioni (2026-09-15).** Generali · Libreria · Download ·
   Collegamenti · Backup, scelte da `?section=` con i pannelli montati e nascosti,
   così una bozza non salvata sopravvive al cambio sezione e ogni form di cartelle

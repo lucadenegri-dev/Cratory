@@ -211,27 +211,17 @@ describe("annulla e ripeti", () => {
     await waitFor(() => expect(api.redoSet).toHaveBeenCalledWith(7, { expected_revision: 1 }));
   });
 
-  it("cmd+z dentro l'appunto lo lascia al campo", async () => {
-    // Il campo dell'appunto ha il suo annulla nativo: rubarglielo farebbe
-    // sparire il set invece della parola appena scritta.
-    // L'appunto di riga vive solo sui varchi (2026-09-19), quindi il percorso
-    // qui ne ha uno: serve una textarea vera, non un campo numerico.
-    api.getManualSet.mockResolvedValue({
-      ...set(),
-      blocks: [{
-        id: 1, name: "Apertura", placement: "main" as const, position: 1,
-        rows: [{
-          id: 10, block_id: 1, position: 1, slot_kind: "gap" as const,
-          track: null, note: null, alternatives: [],
-        }],
-      }],
-    });
+  it("cmd+z dentro un campo di testo lo lascia al campo", async () => {
+    // Un campo ha il suo annulla nativo: rubarglielo farebbe sparire il set
+    // invece della parola appena scritta. Dal 2026-10-05 l'appunto del varco
+    // non c'e' piu' (se n'e' andato col dettaglio): il campo di testo che resta
+    // sempre a portata e' la ricerca del materiale. `can_undo` e' vero, quindi
+    // se la guardia mancasse l'annulla partirebbe davvero.
     mount();
-    const percorso = within(await screen.findByTestId("path-panel"));
-    fireEvent.click(percorso.getByRole("button", { name: /Varco/ }));
-    const appunto = await screen.findByPlaceholderText(/Entra sul break/);
-    fireEvent.focus(appunto);
-    fireEvent.keyDown(appunto, { key: "z", metaKey: true, bubbles: true });
+    await screen.findByTestId("path-panel");
+    const ricerca = screen.getByPlaceholderText(/Cerca nella playlist/);
+    fireEvent.focus(ricerca);
+    fireEvent.keyDown(ricerca, { key: "z", metaKey: true, bubbles: true });
     expect(api.undoSet).not.toHaveBeenCalled();
   });
 });

@@ -1,11 +1,12 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, Bookmark, Layers, Plus } from "lucide-react";
+import { ArrowDown, ArrowUp, Bookmark, Check, Plus } from "lucide-react";
 import { fmtDateShort, type Material, type MaterialItem } from "@/lib/api";
 import { Badge, Chip, Input, Loading, Select } from "@/components/ui";
 import { TrackPlayButton } from "@/components/track-play-button";
 import { CAMELOT_KEYS } from "@/lib/camelot";
+import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 import {
   defaultDir, filterMaterial, sortMaterial, type MaterialSort, type SortDir,
@@ -21,12 +22,8 @@ type Props = {
   onUnused: (v: boolean) => void;
   onAdd: (item: MaterialItem) => void;
   onReserve: (item: MaterialItem) => void;
-  onAddAlternative: (item: MaterialItem) => void;
   reserved: boolean;
   onReserved: (v: boolean) => void;
-  /** Vero solo con una riga selezionata: senza, «tieni come alternativa» non
-   *  avrebbe un punto a cui attaccare la candidata. */
-  canAddAlternative: boolean;
 };
 
 /** Un campo numerico vuoto o illeggibile non filtra. */
@@ -38,7 +35,7 @@ const bound = (v: string) => (v.trim() === "" || Number.isNaN(Number(v)) ? null 
  *  caricato: niente richiesta al backend a ogni tasto. */
 export function MaterialPanel({
   material, query, owned, unused, onQuery, onOwned, onUnused, onAdd,
-  onReserve, onAddAlternative, reserved, onReserved, canAddAlternative,
+  onReserve, reserved, onReserved,
 }: Props) {
   const t = useT();
   const [sort, setSort] = useState<MaterialSort>("playlist");
@@ -88,21 +85,26 @@ export function MaterialPanel({
           </Chip>
         ))}
       </div>
-      {/* Due righe e non una: la colonna del materiale e' la piu' stretta della
-          pagina, e tre campi affiancati non ci stanno. */}
-      <div className="flex flex-col gap-2">
-        <div className="flex items-center gap-2">
+      {/* Con due colonne invece di tre (2026-10-05) i tre campi stanno su una
+          riga; su uno schermo stretto la tonalita' va a capo da sola. */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="flex grow basis-56 items-center gap-2">
           <Input type="number" inputMode="decimal" min={0} className="h-8 min-w-0 flex-1 px-2 tnum"
             value={bpmMin} onChange={(e) => setBpmMin(e.target.value)} placeholder={t.sets.manual.filterBpmMin} />
           <span className="text-faint" aria-hidden>–</span>
           <Input type="number" inputMode="decimal" min={0} className="h-8 min-w-0 flex-1 px-2 tnum"
             value={bpmMax} onChange={(e) => setBpmMax(e.target.value)} placeholder={t.sets.manual.filterBpmMax} />
         </div>
-        <Select className="h-8" aria-label={t.sets.manual.filterKeyLabel} value={key}
-          onChange={(e) => setKey(e.target.value)}>
-          <option value="">{t.sets.manual.filterKeyAny}</option>
-          {CAMELOT_KEYS.map((k) => <option key={k} value={k}>{k}</option>)}
-        </Select>
+        {/* Il Select si avvolge in un box `w-full`: lasciato come elemento
+            flex prenderebbe tutta la riga e la tonalita' andrebbe a capo
+            sempre, quindi la base gliela da' un contenitore suo. */}
+        <div className="grow basis-36">
+          <Select className="h-8" aria-label={t.sets.manual.filterKeyLabel} value={key}
+            onChange={(e) => setKey(e.target.value)}>
+            <option value="">{t.sets.manual.filterKeyAny}</option>
+            {CAMELOT_KEYS.map((k) => <option key={k} value={k}>{k}</option>)}
+          </Select>
+        </div>
       </div>
       {material === null && <Loading />}
       {material && total === 0 && (
@@ -116,22 +118,32 @@ export function MaterialPanel({
       )}
       <ul className="divide-y divide-border">
         {visible.map((it) => (
-          <li key={it.track.id} className="flex items-center gap-2 py-2">
+          // Una traccia gia' nel percorso si vede a colpo d'occhio: filetto
+          // d'inchiostro a sinistra, fondo un gradino piu' su e pastiglia
+          // invertita. Tutto monocromo (Monochrome Rule): l'enfasi e' di tono,
+          // non di colore. Il filetto trasparente sulle altre righe tiene i
+          // titoli allineati.
+          <li key={it.track.id} data-in-set={it.in_set || undefined}
+            className={cn("flex items-center gap-2 border-l-2 py-2 pl-2 pr-1",
+              it.in_set ? "border-l-fg-strong bg-surface-2" : "border-l-transparent")}>
             <TrackPlayButton track={it.track} context={playable} />
             <div className="min-w-0 flex-1">
-              <div className="truncate text-sm">{it.track.artist} – {it.track.title}</div>
-              <div className="flex flex-wrap gap-x-2 text-xs text-muted">
+              <div className={cn("truncate text-sm", it.in_set && "font-medium text-fg-strong")}>
+                {it.track.artist} – {it.track.title}
+              </div>
+              <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted">
+                {it.in_set && (
+                  <Badge className="bg-fg-strong text-bg"><Check size={10} aria-hidden /> {t.sets.manual.inSetBadge}</Badge>
+                )}
                 <span className="tnum">{it.track.bpm ?? t.sets.manual.unknownValue}</span>
                 <span>{it.track.camelot_key ?? t.sets.manual.unknownValue}</span>
-                {/* Il genere e' l'unico dato di lunghezza libera in questa riga, e
-                    la colonna e' la piu' stretta delle tre: senza un tetto
-                    manderebbe le pastiglie a capo da solo. */}
-                {it.track.genre && <span className="max-w-28 truncate">{it.track.genre}</span>}
+                {/* Il genere e' l'unico dato di lunghezza libera in questa riga:
+                    senza un tetto manderebbe le pastiglie a capo da solo. */}
+                {it.track.genre && <span className="max-w-48 truncate" title={it.track.genre}>{it.track.genre}</span>}
                 {sort === "added" && it.playlist_added_at && (
                   <span className="tnum" title={t.sets.manual.addedTitle}>{fmtDateShort(it.playlist_added_at)}</span>
                 )}
                 {!it.track.has_local_file && <Badge tone="warning">{t.sets.manual.noFileBadge}</Badge>}
-                {it.in_set && <Badge>{t.sets.manual.inSetBadge}</Badge>}
               </div>
             </div>
             {!it.in_set && (
@@ -144,12 +156,6 @@ export function MaterialPanel({
               <button type="button" title={t.sets.manual.reserveAddTitle} onClick={() => onReserve(it)}
                 className="grid h-7 w-7 place-items-center border border-border text-muted hover:text-fg">
                 <Bookmark size={14} />
-              </button>
-            )}
-            {canAddAlternative && (
-              <button type="button" title={t.sets.manual.addAlternativeTitle} onClick={() => onAddAlternative(it)}
-                className="grid h-7 w-7 place-items-center border border-border text-muted hover:text-fg">
-                <Layers size={14} />
               </button>
             )}
           </li>

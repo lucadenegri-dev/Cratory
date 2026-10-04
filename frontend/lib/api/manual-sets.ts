@@ -128,7 +128,7 @@ export function fillGap(id: number, rowId: number, body: { expected_revision: nu
  *  quindi non può divergere dal file scaricato. */
 export async function exportManualSet(
   id: number,
-  format: "text" | "csv" | "markdown" | "m3u8" | "prep" | "reserve",
+  format: "text" | "csv" | "markdown" | "m3u8" | "prep" | "reserve" | "reserve_m3u8",
 ): Promise<string> {
   const res = await fetch(`${API}/api/sets/${id}/export?format=${format}`, { method: "POST" });
   if (!res.ok) throw new Error(res.statusText);   // come exportSet in lib/api/sets.ts

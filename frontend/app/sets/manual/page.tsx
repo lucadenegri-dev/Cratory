@@ -5,20 +5,18 @@ import { useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { ArrowLeft, Pencil, Redo2, Trash2, Undo2 } from "lucide-react";
 import {
-  ApiError, addAlternatives, apiDelete, chooseAlternative, errText, fmtDuration, fmtDurationLong,
+  ApiError, apiDelete, errText, fmtDuration, fmtDurationLong,
   getManualSet,
   addSource, createManualSet, draftMaterial, fillGap, getMaterial, groupRows, insertRows,
-  moveBlock, moveRow, patchRow, redoSet, removeAlternative, removeRow, removeSource,
-  renameBlock, renameSet, setPairNote, splitBlock, undoSet,
-  type ManualAlternative, type ManualBlock, type ManualRow, type ManualSet, type ManualTransition,
+  moveBlock, moveRow, redoSet, removeRow, removeSource,
+  renameBlock, renameSet, splitBlock, undoSet,
+  type ManualBlock, type ManualRow, type ManualSet,
   type Material, type MaterialItem, type Source,
 } from "@/lib/api";
 import { Alert, Badge, Button, Card, CardHeader, Input, Loading, Modal } from "@/components/ui";
 import { PageLayout } from "@/components/page-layout";
 import { MaterialPanel } from "@/components/set-builder/material-panel";
 import { PathPanel } from "@/components/set-builder/path-panel";
-import { DetailPanel, type SaveState } from "@/components/set-builder/detail-panel";
-import { ComparePanel } from "@/components/set-builder/compare-panel";
 import { ReservePanel } from "@/components/set-builder/reserve-panel";
 import { BenchPanel } from "@/components/set-builder/bench-panel";
 import { ExportMenu } from "@/components/set-builder/export-menu";
@@ -50,13 +48,10 @@ function ManualSetInner() {
   const [material, setMaterial] = useState<Material | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [conflict, setConflict] = useState(false);
-  const [selectedRowId, setSelectedRowId] = useState<number | null>(null);
-  const [saveState, setSaveState] = useState<SaveState>("idle");
   const [query, setQuery] = useState("");
   const [owned, setOwned] = useState(false);
   const [unused, setUnused] = useState(false);
   const [reserved, setReserved] = useState(false);
-  const [compareRowId, setCompareRowId] = useState<number | null>(null);
   const [checkedRowIds, setCheckedRowIds] = useState<number[]>([]);
   const [fillingRowId, setFillingRowId] = useState<number | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -132,19 +127,10 @@ function ManualSetInner() {
   const onAdd = (item: MaterialItem) => mutate((rev, sid) => insertRows(sid, { expected_revision: rev, track_ids: [item.track.id], after_row_id: null }));
   const onGapAfter = (row: ManualRow) => mutate((rev, sid) => insertRows(sid, { expected_revision: rev, gap: true, after_row_id: row.id }));
   const onMove = (row: ManualRow, position: number) => mutate((rev, sid) => moveRow(sid, row.id, { expected_revision: rev, position }));
-  const onRemove = (row: ManualRow) => {
-    if (selectedRowId === row.id) setSelectedRowId(null);
-    return mutate((rev, sid) => removeRow(sid, row.id, rev));
-  };
+  const onRemove = (row: ManualRow) => mutate((rev, sid) => removeRow(sid, row.id, rev));
   const onReserve = (item: MaterialItem) => mutate((rev, sid) => insertRows(sid, { expected_revision: rev, track_ids: [item.track.id], reserve: true }));
-  const onAddAlternative = (item: MaterialItem) => selected && mutate((rev, sid) => addAlternatives(sid, selected.id, { expected_revision: rev, track_ids: [item.track.id] }));
-  const onUseAlternative = (row: ManualRow, alt: ManualAlternative) => mutate((rev, sid) => chooseAlternative(sid, row.id, alt.id, { expected_revision: rev }));
-  const onRemoveAlternative = (row: ManualRow, alt: ManualAlternative) => mutate((rev, sid) => removeAlternative(sid, row.id, alt.id, rev));
   const onToReserve = (row: ManualRow) => mutate((rev, sid) => moveRow(sid, row.id, { expected_revision: rev, position: 1, to_reserve: true }));
   const onToPath = (row: ManualRow) => mutate((rev, sid) => moveRow(sid, row.id, { expected_revision: rev, position: 1, to_reserve: false }));
-  const onSavePlayBpm = (row: ManualRow, playBpm: number | null) =>
-    // Solo la proprietà toccata: mandare anche `note` la riscriverebbe ogni volta.
-    mutate((rev, sid) => patchRow(sid, row.id, { expected_revision: rev, play_bpm: playBpm }));
   /** Su una bozza le origini vivono nello stato locale: il set non c'e' ancora
    *  e crearlo per aggiungere una playlist sarebbe esattamente cio' che si sta
    *  evitando. Su un set vero passano dall'endpoint. */
@@ -167,16 +153,6 @@ function ManualSetInner() {
   const onFillGap = async (row: ManualRow, count: number) => {
     const next = await mutate((rev, sid) => fillGap(sid, row.id, { expected_revision: rev, count }));
     if (next) setFillingRowId(null);   // un rifiuto lascia il pannello aperto
-  };
-  const onSavePairNote = (transition: ManualTransition, note: string) =>
-    mutate((rev, sid) => setPairNote(sid, {
-      expected_revision: rev, from_track_id: transition.from_track_id,
-      to_track_id: transition.to_track_id, note: note.trim() || null,
-    }));
-  const onSaveNote = async (row: ManualRow, note: string) => {
-    setSaveState("saving");
-    const next = await mutate((rev, sid) => patchRow(sid, row.id, { expected_revision: rev, note: note.trim() || null }));
-    setSaveState(next ? "saved" : "error");
   };
 
   const mainBlocks = set?.blocks.filter((b) => b.placement === "main") ?? [];
@@ -290,11 +266,6 @@ function ManualSetInner() {
     duration: { seconds: 0, incomplete: false, unknown_rows: 0, open_gaps: 0 },
   };
 
-  const rows = mainBlocks.flatMap((b) => b.rows);
-  const selected = rows.find((r) => r.id === selectedRowId) ?? null;
-  // Il confronto si chiude da se' quando la riga sparisce dal percorso.
-  const compareRow = rows.find((r) => r.id === compareRowId) ?? null;
-
   const meta = set ? t.sets.manual.tracksMeta(set.track_count, fmtDuration(set.total_file_seconds)) : undefined;
 
   return (
@@ -354,19 +325,20 @@ function ManualSetInner() {
       )}
       {setId !== null && set === null && !error && <Loading />}
       {(set !== null || setId === null) && (
-        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)_minmax(0,1fr)]">
+        // Due colonne (2026-10-05): il dettaglio non c'e' piu', e il suo spazio
+        // va al materiale e al percorso. Il percorso prende un po' di piu':
+        // oltre ai dati della traccia porta i comandi di riga.
+        <div className="grid gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]">
           <Card className="p-4"><CardHeader title={t.sets.manual.materialTitle} />
             <SourcesPanel sources={set ? vista.sources : draftSources}
               onAdd={(p) => void onAddSource(p)} onRemove={(p) => void onRemoveSource(p)} />
             <MaterialPanel material={material} query={query} owned={owned} unused={unused}
               reserved={reserved} onReserved={setReserved}
               onQuery={setQuery} onOwned={setOwned} onUnused={setUnused} onAdd={(it) => void onAdd(it)}
-              onReserve={(it) => void onReserve(it)} onAddAlternative={(it) => void onAddAlternative(it)}
-              canAddAlternative={selected !== null} />
+              onReserve={(it) => void onReserve(it)} />
           </Card>
           <Card className="p-4"><CardHeader title={t.sets.manual.pathTitle} />
-            <PathPanel set={vista} selectedRowId={selectedRowId} checkedRowIds={checkedRowIds}
-              onSelect={(rid) => { setSelectedRowId(rid); setSaveState("idle"); }} onCheck={onCheck}
+            <PathPanel set={vista} checkedRowIds={checkedRowIds} onCheck={onCheck}
               onMove={(r, p) => void onMove(r, p)} onRemove={(r) => void onRemove(r)} onGapAfter={(r) => void onGapAfter(r)}
               onToReserve={(r) => void onToReserve(r)}
               onRenameBlock={(b, n) => void onRenameBlock(b, n)} onMoveBlock={(b, p) => void onMoveBlock(b, p)}
@@ -378,19 +350,6 @@ function ManualSetInner() {
               )} />
             <BenchPanel blocks={benchBlocks} onToPath={(b) => void onBenchToPath(b)} />
             <ReservePanel rows={vista.reserve} onToPath={(r) => void onToPath(r)} onRemove={(r) => void onRemove(r)} />
-          </Card>
-          <Card className="p-4"><CardHeader title={t.sets.manual.detailTitle} />
-            <DetailPanel row={selected} transitions={vista.transitions} saveState={saveState}
-              onSaveNote={(r, n) => void onSaveNote(r, n)}
-              onSavePlayBpm={(r, b) => void onSavePlayBpm(r, b)}
-              onSavePairNote={(x, n) => void onSavePairNote(x, n)}
-              onUseAlternative={(r, a) => void onUseAlternative(r, a)}
-              onRemoveAlternative={(r, a) => void onRemoveAlternative(r, a)}
-              onCompare={(r) => setCompareRowId(r.id)} />
-            {compareRow && (
-              <ComparePanel row={compareRow} onClose={() => setCompareRowId(null)}
-                onUse={(a) => void onUseAlternative(compareRow, a)} />
-            )}
           </Card>
         </div>
       )}

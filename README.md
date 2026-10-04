@@ -31,20 +31,21 @@ can go into a set.
 
 **Set building**
 
-- You build the set by hand, from your own tracks: a three-panel workbench with the source
-  playlist on one side, the path in the middle and the selected row's detail on the other.
-  Sequences you can name, move whole and park on a bench; alternatives kept beside a row;
+- You build the set by hand, from your own tracks: a two-panel workbench with the source
+  playlists on one side and the path on the other. Every row of the path carries its
+  track's BPM, key, genre and length and plays right there; tracks already in the set
+  stand out in the material. Sequences you can name, move whole and park on a bench;
   tracks set aside in a reserve; gaps left open on purpose; undo and redo over the lot.
-- Each passage between two neighbouring tracks shows how much pitch it needs, as a signed
-  percentage, and how the keys relate — with "unknown" wherever a value is missing, never a
-  neutral score dressed up as a judgement. Notes on a passage are tied to the two tracks, so
-  they survive you changing your mind about the path.
+- The preparation sheet gives each passage between two neighbouring tracks the pitch it
+  needs, as a signed percentage — with "unknown" wherever a value is missing, never a
+  neutral score dressed up as a judgement.
 - The deterministic engine is a tool inside the set rather than a way of making one: "fill
   this gap" proposes N tracks between the two beside a gap, and they land as ordinary rows
   you can move, replace or undo. Each transition is also classified as technically safe, a
   creative risk, or a good reset; gap analysis reads a playlist for structural holes.
 - Export as text, CSV, Markdown or M3U8 (for Rekordbox), plus a preparation sheet for the
-  booth and the list of reserves. The preview you see is the file you get.
+  booth and the reserve, as a list or as a second Rekordbox M3U8 that imports next to the
+  set. The preview you see is the file you get.
 
 **Discovery and acquisition**
 

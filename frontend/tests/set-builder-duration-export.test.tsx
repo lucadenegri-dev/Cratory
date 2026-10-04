@@ -100,4 +100,31 @@ describe("export", () => {
     const anteprima = await screen.findByTestId("export-preview");
     expect(anteprima.textContent).toBe("# Sabato\n\n- **Artista - Traccia 10**");
   });
+
+  it("la riserva si scarica anche come M3U8 per Rekordbox, con un nome suo", async () => {
+    // Rekordbox chiama la playlist importata come il file: se la riserva si
+    // chiamasse come il set, in Rekordbox ci sarebbero due «Sabato».
+    api.exportManualSet.mockResolvedValue("#EXTM3U\n/lib/t2.mp3");
+    const creaUrl = vi.fn(() => "blob:riserva");
+    const vecchiCrea = URL.createObjectURL;
+    const vecchiRevoca = URL.revokeObjectURL;
+    URL.createObjectURL = creaUrl;
+    URL.revokeObjectURL = vi.fn();
+    const scaricati: string[] = [];
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click")
+      .mockImplementation(function (this: HTMLAnchorElement) { scaricati.push(this.download); });
+    try {
+      mount();
+      fireEvent.click(await screen.findByText("Esporta"));
+      fireEvent.click(await screen.findByText("Riserva M3U8 (Rekordbox)"));
+      await waitFor(() => expect(api.exportManualSet).toHaveBeenCalledWith(7, "reserve_m3u8"));
+      await screen.findByTestId("export-preview");
+      fireEvent.click(screen.getByText("Scarica"));
+      expect(scaricati).toEqual(["Sabato (riserva).m3u8"]);
+    } finally {
+      click.mockRestore();
+      URL.createObjectURL = vecchiCrea;
+      URL.revokeObjectURL = vecchiRevoca;
+    }
+  });
 });

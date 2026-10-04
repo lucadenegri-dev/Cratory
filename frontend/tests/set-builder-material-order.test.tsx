@@ -29,7 +29,7 @@ const mount = () => render(
   <PlayerProvider>
     <MaterialPanel material={material} query="" owned={false} unused={false} reserved={false}
       onQuery={noop} onOwned={noop} onUnused={noop} onReserved={noop} onAdd={noop}
-      onReserve={noop} onAddAlternative={noop} canAddAlternative={false} />
+      onReserve={noop} />
   </PlayerProvider>,
 );
 

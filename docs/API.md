@@ -457,8 +457,13 @@ has no page at all and can only be exported or deleted. `PATCH` renames and
 
 `POST /api/sets/{setlist_id}/export` serves both: a generated set still answers
 the four historical formats, which is the only way to take one away before
-deleting it; a hand-prepared set reads the resolved path and adds two formats of
-its own. The details are below, under the workbench.
+deleting it; a hand-prepared set reads the resolved path and adds three formats of
+its own. `prep` is the preparation sheet (sequences, notes, alternatives, gaps,
+passages, bench and reserve, as markdown); `reserve` lists the reserve as markdown;
+`reserve_m3u8` is the reserve as a Rekordbox playlist, with the same rules as the
+path's `m3u8` — only tracks with a local file, the skipped count noted in a
+comment — so it imports next to the set's own playlist. On a generated set the
+three answer `422 set_format_not_available`.
 
 
 ### Il banco di preparazione

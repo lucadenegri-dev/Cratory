@@ -380,13 +380,14 @@ def pair_notes_put(setlist_id: int, req: PairNoteRequest, db: Session = Depends(
 @router.post("/{setlist_id}/export", response_class=PlainTextResponse)
 def export(
     setlist_id: int,
-    format: str = Query(default="text", pattern="^(text|csv|markdown|m3u8|prep|reserve)$"),
+    format: str = Query(default="text", pattern="^(text|csv|markdown|m3u8|prep|reserve|reserve_m3u8)$"),
     db: Session = Depends(get_db),
 ):
     """Export del set: testo, CSV, Markdown o M3U8 (playlist Rekordbox). Export playlist Spotify: endpoint dedicato.
 
     I set preparati a mano leggono il PERCORSO RISOLTO e hanno in piu' la scheda
-    di preparazione (`prep`) e l'elenco delle riserve (`reserve`)."""
+    di preparazione (`prep`) e la riserva, in elenco (`reserve`) o come playlist
+    Rekordbox (`reserve_m3u8`)."""
     setlist = get_setlist(db, setlist_id)
     if setlist is None:
         raise api_error(404, "set_not_found", "Set not found")
@@ -394,7 +395,7 @@ def export(
     if setlist.kind == "manual":
         contenuto, media = render_manual(setlist, format, lang)
         return PlainTextResponse(contenuto, media_type=media)
-    if format in ("prep", "reserve"):
+    if format in ("prep", "reserve", "reserve_m3u8"):
         raise api_error(422, "set_format_not_available",
                         "This format belongs to a hand-prepared set")
     # Un set generato ancora in archivio si esporta ancora: e' l'unico modo di

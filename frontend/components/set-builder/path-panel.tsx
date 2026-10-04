@@ -4,15 +4,15 @@ import { useState, type ReactNode } from "react";
 import {
   ArrowDown, ArrowUp, Bookmark, Inbox, MoveHorizontal, Pencil, Scissors, Sparkles, Trash2,
 } from "lucide-react";
-import { type ManualBlock, type ManualRow, type ManualSet } from "@/lib/api";
+import { fmtDuration, type ManualBlock, type ManualRow, type ManualSet, type Track } from "@/lib/api";
+import { Badge } from "@/components/ui";
+import { TrackPlayButton } from "@/components/track-play-button";
 import { cn } from "@/lib/cn";
 import { useT } from "@/lib/i18n";
 
 type Props = {
   set: ManualSet;
-  selectedRowId: number | null;
   checkedRowIds: number[];
-  onSelect: (rowId: number) => void;
   onCheck: (rowId: number) => void;
   onMove: (row: ManualRow, position: number) => void;
   onRemove: (row: ManualRow) => void;
@@ -29,15 +29,22 @@ type Props = {
 
 /** Il percorso, diviso in sequenze (i blocchi `main`). Le azioni sono per id,
  *  mai per posizione; le frecce di riga muovono DENTRO la sequenza, quindi ai
- *  suoi estremi sono spente: per attraversare un confine si sposta la sequenza. */
+ *  suoi estremi sono spente: per attraversare un confine si sposta la sequenza.
+ *  Ogni riga porta i dati della sua traccia e si ascolta da qui, come nel
+ *  materiale: dal 2026-10-05 non c'e' piu' un dettaglio a parte. */
 export function PathPanel({
-  set, selectedRowId, checkedRowIds, onSelect, onCheck, onMove, onRemove, onGapAfter,
+  set, checkedRowIds, onCheck, onMove, onRemove, onGapAfter,
   onToReserve, onRenameBlock, onMoveBlock, onToBench, onSplitBlock,
   fillingRowId, onStartFill, renderFill,
 }: Props) {
   const t = useT();
   const [renaming, setRenaming] = useState<number | null>(null);
   const blocks = set.blocks.filter((b) => b.placement === "main");
+  // Il player scorre il percorso nel suo ordine, attraverso le sequenze; i
+  // varchi e le tracce senza file non si ascoltano e restano fuori.
+  const playable = blocks.flatMap((b) => b.rows)
+    .map((r) => r.track)
+    .filter((tr): tr is Track => !!tr?.has_local_file);
   if (blocks.every((b) => b.rows.length === 0)) {
     return <p data-testid="path-panel" className="text-sm text-muted">{t.sets.manual.pathEmpty}</p>;
   }
@@ -77,26 +84,37 @@ export function PathPanel({
           </div>
           <ol className="divide-y divide-border">
             {block.rows.map((row, i) => (
-              <li key={row.id} data-row={row.id}
-                className={cn("flex items-center gap-2 py-1.5", selectedRowId === row.id && "bg-surface-2")}>
+              <li key={row.id} data-row={row.id} className="flex items-center gap-2 py-1.5">
                 <input type="checkbox" aria-label={t.sets.manual.selectRowLabel}
                   checked={checkedRowIds.includes(row.id)} onChange={() => onCheck(row.id)} />
                 <span className="tnum w-6 text-right text-xs text-muted">{row.position}</span>
-                <button type="button" onClick={() => onSelect(row.id)} className="min-w-0 flex-1 text-left">
-                  {row.slot_kind === "gap" ? (
+                {/* Un varco non ha niente da ascoltare: lo spazio vuoto tiene i
+                    titoli in colonna con le righe che il tasto ce l'hanno. */}
+                {row.track?.has_local_file
+                  ? <TrackPlayButton track={row.track} context={playable} />
+                  : <span className="w-3.5 shrink-0" aria-hidden />}
+                <div className="min-w-0 flex-1">
+                  {row.slot_kind === "gap" || !row.track ? (
                     <span className="inline-flex items-center gap-1 text-sm text-muted"><MoveHorizontal size={14} /> {t.sets.manual.gapLabel}</span>
                   ) : (
-                    <span className="block truncate text-sm">{row.track?.artist} – {row.track?.title}</span>
+                    <>
+                      <div className="truncate text-sm">{row.track.artist} – {row.track.title}</div>
+                      <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted">
+                        <span className="tnum">{row.track.bpm ?? t.sets.manual.unknownValue}</span>
+                        <span>{row.track.camelot_key ?? t.sets.manual.unknownValue}</span>
+                        {/* Il genere manca spesso e non e' un dato da cabina come
+                            BPM e tonalita': assente si tace, come nel materiale. */}
+                        {row.track.genre && (
+                          <span className="max-w-48 truncate" title={row.track.genre}>{row.track.genre}</span>
+                        )}
+                        {row.track.duration_seconds != null && (
+                          <span className="tnum">{fmtDuration(row.track.duration_seconds)}</span>
+                        )}
+                        {!row.track.has_local_file && <Badge tone="warning">{t.sets.manual.noFileBadge}</Badge>}
+                      </div>
+                    </>
                   )}
-                </button>
-                {row.track && (
-                  // Colonna stretta: il titolo ha la precedenza sui dati tecnici,
-                  // che senza un limite lo schiacciavano a una lettera.
-                  <span className="tnum hidden max-w-32 truncate text-xs text-muted xl:inline">
-                    {row.track.bpm ?? t.sets.manual.unknownValue}{" "}
-                    · {row.track.camelot_key ?? t.sets.manual.unknownValue}
-                  </span>
-                )}
+                </div>
                 <button type="button" title={t.sets.manual.moveUpTitle} disabled={i === 0} onClick={() => onMove(row, row.position - 1)} className="text-muted disabled:opacity-30"><ArrowUp size={14} /></button>
                 <button type="button" title={t.sets.manual.moveDownTitle} disabled={i === block.rows.length - 1} onClick={() => onMove(row, row.position + 1)} className="text-muted disabled:opacity-30"><ArrowDown size={14} /></button>
                 {row.slot_kind === "gap" && (
