@@ -255,8 +255,7 @@ def search(req: SearchIn, db: Session = Depends(get_db)):
             raise api_error(404, "track_not_found", "Track not found.")
     client = get_slskd_client()
     try:
-        files = client.search(req.query, "", max_wait=MANUAL_SEARCH_MAX_WAIT,
-                              search_timeout_ms=int((MANUAL_SEARCH_MAX_WAIT - 1.0) * 1000))
+        files = client.search(req.query, "", max_wait=MANUAL_SEARCH_MAX_WAIT)
     except SlskdError as exc:
         raise api_error(502, "slskd_error", f"slskd error: {exc}", reason=str(exc)) from exc
     finally:

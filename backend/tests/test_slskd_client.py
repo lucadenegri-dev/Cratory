@@ -164,30 +164,136 @@ def test_soulseek_username_absent_returns_none():
     assert c.soulseek_username() is None
 
 
-def test_search_exits_early_when_responses_stabilize(monkeypatch):
-    # responseCount cresce poi si stabilizza per due poll consecutivi: la
-    # search() non deve attendere fino al tetto max_wait (isComplete resta
-    # sempre False: senza early-exit macinerebbe tutti i poll fino al tetto).
+class _FaithfulSearchHttp(_FakeHttp):
+    """Finto slskd fedele al demone vero (0.26): `/responses` resta VUOTO finche'
+    la ricerca non e' completa, anche se `responseCount` e' gia' > 0. La ricerca
+    si completa a `complete_at` secondi dall'avvio sull'orologio finto."""
+
+    def __init__(self, clock, complete_at, found):
+        super().__init__({"/searches": {"id": "abc"}})
+        self.clock, self.complete_at, self.found = clock, complete_at, found
+        self.search_body = None
+
+    def post(self, url, json=None):
+        self.search_body = json
+        return super().post(url, json=json)
+
+    def _complete(self):
+        return self.clock.now >= self.complete_at
+
+    def put(self, url, json=None):
+        # PUT /searches/{id} = stop: slskd la marca subito "Completed, Cancelled"
+        # e pubblica le risposte raccolte fin li' (verificato dal vivo).
+        self.calls.append(("PUT", url, json))
+        if url.endswith("/searches/abc"):
+            self.complete_at = min(self.complete_at, self.clock.now)
+        return _Resp({})
+
+    def get(self, url, params=None):
+        self.calls.append(("GET", url, params))
+        if url.endswith("/searches/abc/responses"):
+            return _Resp(self.found if self._complete() else [])
+        if url.endswith("/searches/abc"):
+            if self._complete():
+                return _Resp({"isComplete": True, "state": "Completed, TimedOut",
+                              "responseCount": len(self.found)})
+            return _Resp({"isComplete": False, "state": "InProgress",
+                          "responseCount": len(self.found)})
+        return _Resp(self._match(url))
+
+
+class _FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+
+
+_ONE_RESPONSE = [{"username": "bob", "hasFreeUploadSlot": True, "queueLength": 0,
+                  "files": [{"filename": "Bob\\Direct Action.flac", "size": 1,
+                             "bitRate": None, "length": 321}]}]
+
+
+def _fake_clock(monkeypatch):
     import app.integrations.slskd as slskd_mod
-    monkeypatch.setattr(slskd_mod.time, "sleep", lambda s: None)
+    clock = _FakeClock()
+    monkeypatch.setattr(slskd_mod.time, "sleep", clock.sleep)
+    monkeypatch.setattr(slskd_mod.time, "monotonic", clock.monotonic)
+    return clock
 
-    class _StabilizingHttp(_FakeHttp):
-        def __init__(self, routes):
-            super().__init__(routes)
-            self.state_calls = 0
 
-        def get(self, url, params=None):
-            self.calls.append(("GET", url, params))
-            if url.endswith("/searches/abc"):
-                self.state_calls += 1
-                counts = [0, 3, 3, 3, 3, 3, 3, 3]
-                idx = min(self.state_calls - 1, len(counts) - 1)
-                return _Resp({"isComplete": False, "responseCount": counts[idx]})
-            return _Resp(self._match(url))
-
-    routes = {"/searches/abc/responses": [], "/searches": {"id": "abc"}}
-    http = _StabilizingHttp(routes)
+def test_search_waits_for_completion_even_when_responses_stabilize(monkeypatch):
+    # Regressione: slskd ha gia' 1 risposta dopo pochi secondi ma la pubblica su
+    # /responses solo a ricerca completa. Un'uscita anticipata su responseCount
+    # stabile leggeva una lista vuota e la traccia risultava "non trovata".
+    clock = _fake_clock(monkeypatch)
+    http = _FaithfulSearchHttp(clock, complete_at=9.0, found=_ONE_RESPONSE)
     c = SlskdClient(url="http://slskd.local:5030", api_key="k", http=http)
-    c.search("Daft Punk", "Da Funk", max_wait=100.0, poll_interval=0.5)
-    # senza early-exit avrebbe interrogato lo stato molte piu' volte (max_wait/poll_interval = 200)
-    assert http.state_calls <= 4
+    files = c.search("Human Aerial", "Direct Action", max_wait=15.0,
+                     search_timeout_ms=8000, poll_interval=0.5)
+    assert [f.filename for f in files] == ["Bob\\Direct Action.flac"]
+
+
+def test_search_leaves_slskd_time_to_complete_after_its_timeout(monkeypatch):
+    # slskd marca la ricerca completa un po' DOPO il suo searchTimeout (dal vivo:
+    # timeout 14s -> Completed a 15.2s). Con il timeout a ridosso del tetto
+    # max_wait (14s contro 15s, come passano i chiamanti) si leggeva troppo presto.
+    # Il client deve tenere il searchTimeout abbastanza sotto il tetto.
+    clock = _fake_clock(monkeypatch)
+    http = _FaithfulSearchHttp(clock, complete_at=float("inf"), found=_ONE_RESPONSE)
+    c = SlskdClient(url="http://slskd.local:5030", api_key="k", http=http)
+
+    def post(url, json=None):
+        http.search_body = json
+        # il demone completa 1.2s dopo il searchTimeout richiesto
+        http.complete_at = json["searchTimeout"] / 1000 + 1.2
+        return _FakeHttp.post(http, url, json=json)
+    http.post = post
+
+    files = c.search("Human Aerial", "Direct Action", max_wait=15.0,
+                     search_timeout_ms=14000, poll_interval=0.5)
+    assert len(files) == 1
+    assert http.search_body["searchTimeout"] <= 15000 - 2000
+
+
+def test_search_stops_the_search_at_max_wait_and_keeps_its_responses(monkeypatch):
+    # Le ricerche CON risposte slskd le chiude ben oltre il proprio timeout (dal
+    # vivo: timeout 12.5s -> completate a 16.9, 18.3, 39.6s). A scadenza non si
+    # rinuncia: si ferma la ricerca (PUT), che pubblica subito le risposte.
+    clock = _fake_clock(monkeypatch)
+    http = _FaithfulSearchHttp(clock, complete_at=float("inf"), found=_ONE_RESPONSE)
+    c = SlskdClient(url="http://slskd.local:5030", api_key="k", http=http)
+    files = c.search("x", "y", max_wait=15.0, poll_interval=0.5)
+    assert len(files) == 1
+    assert any(m == "PUT" and u.endswith("/searches/abc") for m, u, _ in http.calls)
+    assert clock.now <= 15.0 + 1.5  # il tetto resta un tetto
+
+
+def test_search_stop_failure_is_best_effort(monkeypatch):
+    # Se anche lo stop fallisce non si propaga nulla: lista (forse vuota), niente eccezioni.
+    clock = _fake_clock(monkeypatch)
+
+    class _NoStop(_FaithfulSearchHttp):
+        def put(self, url, json=None):
+            self.calls.append(("PUT", url, json))
+            return _Resp({}, status=500)
+
+    http = _NoStop(clock, complete_at=float("inf"), found=_ONE_RESPONSE)
+    c = SlskdClient(url="http://slskd.local:5030", api_key="k", http=http)
+    assert c.search("x", "y", max_wait=15.0, poll_interval=0.5) == []
+    assert clock.now <= 15.0 + 1.5
+
+
+def test_search_derives_timeout_from_max_wait_with_grace(monkeypatch):
+    # Senza search_timeout_ms esplicito il timeout chiesto al demone e'
+    # max_wait - SEARCH_COMPLETION_GRACE: chi passa solo il budget e' gia' al sicuro.
+    from app.integrations.slskd import SEARCH_COMPLETION_GRACE
+    clock = _fake_clock(monkeypatch)
+    http = _FaithfulSearchHttp(clock, complete_at=0.0, found=_ONE_RESPONSE)
+    c = SlskdClient(url="http://slskd.local:5030", api_key="k", http=http)
+    c.search("x", "y", max_wait=15.0)
+    assert http.search_body["searchTimeout"] == int((15.0 - SEARCH_COMPLETION_GRACE) * 1000)

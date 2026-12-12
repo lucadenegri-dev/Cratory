@@ -49,6 +49,16 @@ _VERSION_TOKENS = {
 # accessori del titolo Spotify escludono file validi nominati diversamente).
 _PARENS_RE = re.compile(r"\s*[\(\[][^\)\]]*[\)\]]")
 _FEAT_RE = re.compile(r"\s+(?:feat\.?|ft\.?|featuring)\s+.*$", re.IGNORECASE)
+# Simboli nella query (misurato dal vivo su Soulseek, 2026-12-12): con un token
+# come "Pablo's" o "It?" la ricerca torna VUOTA anche se il file esiste ("Pablo's
+# Eye Jaco" 0 file, "Pablos Eye Jaco" 2; "Can You Feel It?" 0, senza "?" 16).
+# Gli apostrofi si tolgono unendo la parola (il nome file "Pablo's" matcha
+# "Pablos"), il resto della punteggiatura diventa spazio. Lettere accentate e
+# cifre restano: "Röyksopp Eple" trova.
+_APOSTROPHE_RE = re.compile(r"['’‘`´]")
+_QUERY_SYMBOL_RE = re.compile(r"[^\w\s]|_")
+_PARENS_CONTENT_RE = re.compile(r"[\(\[]([^\)\]]*)[\)\]]")
+_FEAT_START_RE = re.compile(r"^\s*(?:feat\.?|ft\.?|featuring)\s", re.IGNORECASE)
 _VERSION_SUFFIX_RE = re.compile(
     r"\s+-\s+[^-]*\b(?:extended|remix|edit|mix|version|radio|live|dub|"
     r"instrumental|rework|remaster(?:ed)?)\b[^-]*$",
@@ -280,6 +290,41 @@ def _primary_artist(artist: str) -> str:
     return _ARTIST_SPLIT_RE.split(artist or "", maxsplit=1)[0].strip()
 
 
+def _query_text(text: str) -> str:
+    """Testo pronto per Soulseek: niente apostrofi (parola unita) ne' simboli."""
+    text = _APOSTROPHE_RE.sub("", text or "")
+    return _SPACE_RE.sub(" ", _QUERY_SYMBOL_RE.sub(" ", text)).strip()
+
+
+def _version_detail(title: str) -> str:
+    """Le parole che distinguono la versione (il remixer), SENZA le parole di
+    versione: "Sing To Sea (Film 99 Dub Remix)" -> "Film 99". Il file puo' dire
+    "Dub Mix" dove i metadati dicono "Remix" (match AND: "Remix" lo escluderebbe),
+    ma il nome del remixer c'e' quasi sempre. Vale per le parentesi e per il
+    suffisso " - X Remix"; i "feat." non sono una versione."""
+    parts = [m for m in _PARENS_CONTENT_RE.findall(title or "") if not _FEAT_START_RE.match(m)]
+    suffix = _VERSION_SUFFIX_RE.search(_PARENS_RE.sub(" ", title or ""))
+    if suffix:
+        parts.append(suffix.group(0).split("-", 1)[-1])
+    stop = _VERSION_TOKENS | {"original", "mix", "version", "remaster", "remastered"}
+    words = _query_text(" ".join(parts)).split()
+    return " ".join(w for w in words if w.lower() not in stop)
+
+
+def title_only_variants(title: str) -> list[str]:
+    """Ultima spiaggia per gli artisti che il server Soulseek non lascia cercare
+    ("Depeche Mode In Your Room Jeep Rock" 0 file, "In Your Room Jeep Rock" 41):
+    il titolo da solo, col dettaglio di versione. Mai per titoli di una parola
+    ("Air" pescherebbe qualunque file)."""
+    cleaned = _query_text(_clean_title(title))
+    out: list[str] = []
+    for text in (f"{cleaned} {_version_detail(title)}", cleaned):
+        text = _SPACE_RE.sub(" ", text).strip()
+        if len(text.split()) >= 2 and text not in out:
+            out.append(text)
+    return out
+
+
 def query_variants(artist: str, title: str) -> list[str]:
     """Varianti di query in ordine di fedelta': completa → pulita → essenziale.
 
@@ -289,12 +334,15 @@ def query_variants(artist: str, title: str) -> list[str]:
     variants: list[str] = []
 
     def add(text: str) -> None:
-        text = _SPACE_RE.sub(" ", text).strip()
+        text = _query_text(text)
         if text and text not in variants:
             variants.append(text)
 
     add(f"{artist} {title}")
     cleaned = _clean_title(title)
+    detail = _version_detail(title)
+    if detail:
+        add(f"{artist} {cleaned} {detail}")
     add(f"{artist} {cleaned}")
     stop = _VERSION_TOKENS | {"original", "mix"}
     core = " ".join(w for w in cleaned.split() if w.lower() not in stop)
@@ -325,20 +373,33 @@ def search_candidates(client, *, artist: str, title: str,
     """Cerca su slskd provando le varianti di query in cascata: si ferma alla
     prima che produce almeno un candidato valido (post-filtro).
 
-    Il searchTimeout passato al daemon resta SOTTO `max_wait`: slskd popola
-    /responses solo a ricerca completa, quindi un'attesa piu' corta del timeout
-    della ricerca legge liste vuote proprio sulle tracce rare (che il timeout
-    lo consumano tutto). `max_wait` di default e' il budget ridotto pensato per
+    Le varianti col solo titolo (`title_only_variants`) si provano in coda
+    soltanto se la variante col solo artista torna a zero file grezzi.
+
+    Il searchTimeout chiesto al daemon lo deriva `SlskdClient.search` da
+    `max_wait`, con il margine che serve a slskd per marcare la ricerca completa:
+    slskd popola /responses solo a ricerca completa, quindi leggere prima da'
+    liste vuote proprio sulle tracce rare. `max_wait` di default e' il budget ridotto pensato per
     l'endpoint sincrono /candidates; i chiamanti senza vincoli di latenza (job
     in background) possono passarne uno piu' ampio."""
     if max_wait is None:
         max_wait = CANDIDATE_SEARCH_MAX_WAIT
-    search_timeout_ms = max(1000, int((max_wait - 1.0) * 1000))
     seen: set[tuple[str, str]] = set()
     collected: list = []
-    for query in query_variants(artist, title):
-        files = client.search(query, "", max_wait=max_wait,
-                              search_timeout_ms=search_timeout_ms)
+    variants = query_variants(artist, title)
+    primary_query = _query_text(_primary_artist(artist))
+    # Artista "muto": la variante col SOLO artista torna a zero file grezzi. Per
+    # un artista vero non succede; succede quando il server Soulseek non risponde
+    # alle ricerche col suo nome. Solo allora si prova il titolo da solo, per
+    # ultimo (altrimenti l'ancora resta l'artista: decisione NIP Collective).
+    artist_silent = False
+    pending = list(variants)
+    while pending:
+        query = pending.pop(0)
+        files = client.search(query, "", max_wait=max_wait)
+        if query == primary_query and not files and not artist_silent:
+            artist_silent = True
+            pending.extend(v for v in title_only_variants(title) if v not in variants)
         for f in files:
             key = (f.username, f.filename)
             if key not in seen:

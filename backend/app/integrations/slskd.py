@@ -51,6 +51,12 @@ _ENQUEUE_GATE = threading.Semaphore(2)
 # sopravvive a tutti i tentativi non e' piu' un incidente di traffico ed e'
 # trattato come infrastruttura (vedi `slskd_unreachable`).
 THROTTLE_RETRIES = 4      # tentativi totali, non aggiuntivi
+# slskd marca una ricerca completa un po' dopo il suo searchTimeout (dal vivo:
+# timeout 14s -> "Completed, TimedOut" a 15.2s): il timeout chiesto al demone
+# resta almeno questo margine sotto il tetto d'attesa del client.
+SEARCH_COMPLETION_GRACE = 2.5  # secondi
+SEARCH_MIN_TIMEOUT_MS = 1000
+SEARCH_STOP_POLLS = 2  # dopo lo stop slskd completa subito: pochi poll bastano
 THROTTLE_BACKOFF = 0.25   # secondi, raddoppia a ogni rifiuto: 0.25, 0.5, 1.0
 
 
@@ -183,55 +189,54 @@ class SlskdClient(ClosableHttpClient):
         return soulseek.get("username")
 
     def search(self, artist: str, title: str, *, response_limit: int = 30,
-               search_timeout_ms: int = 6000, max_wait: float = 15.0,
+               search_timeout_ms: int | None = None, max_wait: float = 15.0,
                poll_interval: float = 0.5) -> list[SlskdFile]:
         """Avvia una ricerca slskd e attende il COMPLETAMENTO, poi legge le risposte.
 
         slskd popola `GET /searches/{id}/responses` solo a ricerca completa: mentre e'
-        in corso ritorna lista vuota anche se `responseCount` cresce. Per chiudere in
-        fretta e in modo affidabile si passano parametri per-ricerca: `responseLimit`
-        (le ricerche popolari completano appena raggiunto, in 1-2s) e `searchTimeout`
-        (backstop per quelle rare/assenti). Si attende `isComplete` con tetto `max_wait`
-        (> search_timeout, margine di rete). Un tetto troppo basso o l'attesa del solo
-        numero di risposte restituiscono liste vuote anche quando i file esistono.
+        in corso ritorna lista vuota anche se `responseCount` cresce (verificato dal
+        vivo su slskd 0.26: 1 risposta a 2.5s, `/responses` vuoto fino a
+        "Completed, TimedOut"). Quindi si attende SEMPRE `isComplete`: nessuna
+        uscita anticipata su `responseCount` stabile — leggeva liste vuote e
+        faceva risultare "non trovate" tracce che il demone aveva trovato.
 
-        Uscita anticipata: se `responseCount` smette di crescere per due poll
-        consecutivi (ed e' gia' > 0) si esce senza attendere `isComplete` ne'
-        il tetto `max_wait` — le ricerche popolari si stabilizzano ben prima
-        di essere marcate complete, e attendere oltre e' solo latenza persa
-        per il chiamante (es. l'endpoint /candidates, sincrono sulla request).
-        Al termine la ricerca viene cancellata sul daemon (best-effort): senza
-        pulizia le ricerche si accumulano indefinitamente.
+        Per chiudere in fretta si passano parametri per-ricerca: `responseLimit`
+        (le ricerche popolari completano appena raggiunto, in 1-2s) e
+        `searchTimeout` (backstop per quelle rare/assenti). slskd marca la ricerca
+        completa un po' DOPO il suo timeout, quindi il `searchTimeout` effettivo
+        resta almeno `SEARCH_COMPLETION_GRACE` sotto il tetto `max_wait` (orologio
+        reale, non somma dei sleep); senza `search_timeout_ms` esplicito vale
+        proprio `max_wait - SEARCH_COMPLETION_GRACE`. Il margine pero' non basta
+        sempre: le ricerche CON risposte slskd le chiude ben oltre il timeout (dal
+        vivo, timeout 12.5s: completate a 16.9, 18.3, 39.6s). Quindi a scadenza la
+        ricerca si FERMA (`PUT /searches/{id}`): slskd la marca subito "Completed,
+        Cancelled" e pubblica le risposte raccolte fin li'. Al termine la ricerca viene cancellata sul
+        daemon (best-effort): senza pulizia le ricerche si accumulano.
         """
         text = f"{artist} {title}".strip()
         if not text:
             return []
+        timeout_ms = int((max_wait - SEARCH_COMPLETION_GRACE) * 1000)
+        if search_timeout_ms is not None:
+            timeout_ms = min(timeout_ms, search_timeout_ms)
+        timeout_ms = max(SEARCH_MIN_TIMEOUT_MS, timeout_ms)
         created = self._post_throttled("/searches", _SEARCH_GATE, json={
             "searchText": text,
-            "searchTimeout": search_timeout_ms,
+            "searchTimeout": timeout_ms,
             "responseLimit": response_limit,
         })
         search_id = created.get("id")
         if not search_id:
             raise SlskdError("slskd: ricerca senza id.")
-        waited = 0.0
-        prev_count: int | None = None
-        stable_polls = 0
-        while waited < max_wait:
+        deadline = time.monotonic() + max_wait
+        while True:
             state = self._get(f"/searches/{search_id}")
             if state.get("isComplete") or "completed" in str(state.get("state", "")).lower():
                 break
-            count = state.get("responseCount")
-            if isinstance(count, int):
-                if prev_count is not None and count == prev_count:
-                    stable_polls += 1
-                    if count > 0 and stable_polls >= 2:
-                        break
-                else:
-                    stable_polls = 0
-                prev_count = count
+            if time.monotonic() + poll_interval > deadline:
+                self._stop_search(search_id, text, poll_interval)
+                break
             time.sleep(poll_interval)
-            waited += poll_interval
         responses = self._get(f"/searches/{search_id}/responses")
         files = self._flatten_responses(responses)
         try:
@@ -239,6 +244,22 @@ class SlskdClient(ClosableHttpClient):
         except SlskdError as exc:
             logger.warning("Cancellazione ricerca slskd %s fallita: %s", search_id, exc)
         return files
+
+    def _stop_search(self, search_id: str, text: str, poll_interval: float) -> None:
+        """Ferma una ricerca ancora in corso a scadenza, cosi' slskd ne pubblica
+        le risposte (best-effort: se fallisce si legge quel che c'e')."""
+        try:
+            self._put(f"/searches/{search_id}")
+        except SlskdError as exc:
+            logger.warning("Stop della ricerca slskd %r fallito: %s", text, exc)
+            return
+        for _ in range(SEARCH_STOP_POLLS):
+            state = self._get(f"/searches/{search_id}")
+            if state.get("isComplete") or "completed" in str(state.get("state", "")).lower():
+                return
+            time.sleep(poll_interval)
+        logger.warning("Ricerca slskd %r fermata ma non completata: "
+                       "le risposte potrebbero mancare.", text)
 
     def enqueue_download(self, file: "SlskdFile") -> None:
         self._post_throttled(f"/transfers/downloads/{file.username}", _ENQUEUE_GATE,

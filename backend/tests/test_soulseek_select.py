@@ -1,6 +1,6 @@
 from app.integrations.slskd import SlskdFile
 from app.services.soulseek_select import (
-    QualityPreference, ScoredCandidate, auto_pick_candidates,
+    CANDIDATE_SEARCH_MAX_WAIT, QualityPreference, ScoredCandidate, auto_pick_candidates,
     query_variants, rank_candidates, search_candidates,
 )
 
@@ -205,7 +205,7 @@ def test_uploader_veloce_davanti_a_parita():
 
 def test_query_variants_pulizia_progressiva():
     v = query_variants("Daft Punk", "One More Time (feat. Romanthony) [Radio Edit]")
-    assert v[0] == "Daft Punk One More Time (feat. Romanthony) [Radio Edit]"
+    assert v[0] == "Daft Punk One More Time feat Romanthony Radio Edit"
     assert v[1] == "Daft Punk One More Time"
     assert len(v) == len(set(v))  # dedup
 
@@ -230,9 +230,9 @@ def test_query_variants_artisti_multipli_riducono_al_primo():
     # solo artista principale non matchano MAI. Le ultime varianti devono
     # provare col solo primo artista.
     v = query_variants("FISHER, Chris Lake", "Losing It")
-    assert v[0] == "FISHER, Chris Lake Losing It"
+    assert v[0] == "FISHER Chris Lake Losing It"
     assert "FISHER Losing It" in v
-    assert v.index("FISHER Losing It") > v.index("FISHER, Chris Lake Losing It")
+    assert v.index("FISHER Losing It") > v.index("FISHER Chris Lake Losing It")
 
 
 def test_query_variants_artista_con_ampersand_e_feat():
@@ -258,7 +258,7 @@ def test_query_variants_solo_artista_come_ultima_spiaggia():
     # provata per ULTIMA: l'ancora resta l'artista, mai il titolo da solo.
     v = query_variants("NIP Collective", "I'm About (Rave Mix)")
     assert v[-1] == "NIP Collective"
-    assert v[0] == "NIP Collective I'm About (Rave Mix)"
+    assert v[0] == "NIP Collective Im About Rave Mix"
 
 
 def test_query_variants_solo_artista_usa_il_primo_artista():
@@ -282,7 +282,7 @@ def test_search_candidates_cascata_si_ferma_alla_prima_utile():
         def search(self, artist, title, **kw):
             q = f"{artist} {title}".strip()
             self.queries.append(q)
-            if "(" in q:  # la query letterale non trova nulla
+            if "Radio Edit" in q:  # la query letterale (match AND) non trova nulla
                 return []
             return [_f("Daft Punk - One More Time.flac", length=320)]
 
@@ -319,10 +319,11 @@ def test_search_candidates_usa_un_budget_di_attesa_ridotto():
 
 
 def test_search_candidates_timeout_ricerca_sotto_il_budget_di_attesa():
-    # slskd popola /responses solo a ricerca COMPLETA: se il searchTimeout del
-    # daemon (default 6s) supera il max_wait dell'attesa, per le tracce rare si
-    # legge una lista vuota anche quando i file esistono (a mano si trovano, in
-    # automatico no). Il timeout passato al daemon deve stare SOTTO l'attesa.
+    # slskd popola /responses solo a ricerca COMPLETA: il searchTimeout del
+    # daemon deve stare sotto l'attesa, col margine che slskd usa per marcarla
+    # completa. Quel margine lo calcola SlskdClient.search da max_wait
+    # (test_slskd_client): la cascata passa il proprio budget e non lo scavalca
+    # con un search_timeout_ms suo (era max_wait-1s: troppo a ridosso).
     class FakeClient:
         def __init__(self):
             self.kwargs = []
@@ -334,13 +335,13 @@ def test_search_candidates_timeout_ricerca_sotto_il_budget_di_attesa():
     client = FakeClient()
     search_candidates(client, artist="Daft Punk", title="Da Funk")
     kw = client.kwargs[0]
-    assert kw.get("search_timeout_ms") is not None
-    assert kw["search_timeout_ms"] < kw["max_wait"] * 1000
+    assert kw["max_wait"] == CANDIDATE_SEARCH_MAX_WAIT
+    assert "search_timeout_ms" not in kw
 
 
 def test_search_candidates_max_wait_personalizzato_mantiene_l_invariante():
     # Il job in background non ha vincoli di latenza HTTP: puo' passare un
-    # budget piu' ampio, e il timeout del daemon deve seguirlo restando sotto.
+    # budget piu' ampio, e il timeout del daemon lo segue (derivato dal client).
     class FakeClient:
         def __init__(self):
             self.kwargs = []
@@ -353,7 +354,7 @@ def test_search_candidates_max_wait_personalizzato_mantiene_l_invariante():
     search_candidates(client, artist="Daft Punk", title="Da Funk", max_wait=15.0)
     kw = client.kwargs[0]
     assert kw["max_wait"] == 15.0
-    assert kw["search_timeout_ms"] < 15_000
+    assert "search_timeout_ms" not in kw
 
 
 def test_search_candidates_esaurisce_le_varianti_a_vuoto():
@@ -416,3 +417,80 @@ def test_search_candidates_bassa_qualita_e_nome_debole_resta_fuori():
             return [_f("mix rip\\dafunk daft.mp3", bitrate=128)]
 
     assert search_candidates(BadClient(), artist="Daft Punk", title="Da Funk") == []
+
+
+# --- Query e simboli (misurato dal vivo su Soulseek, 2026-12-12) -------------
+
+
+def test_query_variants_drop_apostrophes_joining_the_word():
+    # "Pablo's Eye Jaco" -> 0 file, "Pablos Eye Jaco" -> 2 (e il file si chiama
+    # proprio "Pablo's Eye"): l'apostrofo nella query fa fallire il match.
+    variants = query_variants("Pablo's Eye", "Jaco 92")
+    assert variants[0] == "Pablos Eye Jaco 92"
+    assert not any("'" in v for v in variants)
+    assert query_variants("Pablo’s Eye", "Jaco 92")[0] == "Pablos Eye Jaco 92"
+
+
+def test_query_variants_turn_other_punctuation_into_spaces():
+    # "Can You Feel It?" -> 0 file, senza "?" -> 16.
+    variants = query_variants("Mr. Fingers", "Can You Feel It?")
+    assert variants[0] == "Mr Fingers Can You Feel It"
+    assert all(not set(v) & set("?!.,/:;\"") for v in variants)
+    assert query_variants("AC/DC", "Back In Black")[0] == "AC DC Back In Black"
+
+
+def test_query_variants_keep_letters_with_diacritics():
+    # "Röyksopp Eple" trova (66 file): le lettere accentate non sono simboli.
+    assert query_variants("Röyksopp", "Eple")[0] == "Röyksopp Eple"
+
+
+def test_query_variants_keep_the_remixer_without_the_version_word():
+    # Il file e' "Sing to Sea (FILM 99 Dub Mix)": "Remix" in query lo esclude
+    # (match AND), ma il nome del remixer e' cio' che distingue la versione.
+    variants = query_variants("Sunju Hargun", "Sing To Sea (Film 99 Dub Remix)")
+    assert "Sunju Hargun Sing To Sea Film 99" in variants
+    assert variants.index("Sunju Hargun Sing To Sea Film 99") < variants.index("Sunju Hargun Sing To Sea")
+
+
+def test_search_candidates_tries_title_only_when_the_artist_is_blocked():
+    # "Depeche Mode In Your Room Jeep Rock" -> 0 file, "In Your Room Jeep Rock"
+    # -> 41: il server non risponde alle ricerche col nome dell'artista. Segnale:
+    # anche la variante col SOLO artista torna a zero file grezzi (per un artista
+    # vero non succede). Solo allora si prova il titolo da solo, per ultimo.
+    class BlockedArtistClient:
+        def __init__(self):
+            self.queries = []
+
+        def search(self, artist, title, **kw):
+            self.queries.append(artist)
+            if "Depeche Mode" in artist:
+                return []
+            return [_f("Depeche Mode - Remixes - In Your Room (The Jeep Rock mix).flac",
+                       length=379)]
+
+    client = BlockedArtistClient()
+    ranked = search_candidates(client, artist="Depeche Mode",
+                               title="In Your Room (The Jeep Rock Remix)")
+    assert client.queries[-1] == "In Your Room The Jeep Rock"
+    assert ranked and "Jeep Rock" in ranked[0].file.filename
+
+
+def test_search_candidates_no_title_only_when_the_artist_has_files():
+    # L'artista ha file (solo non questo titolo): il titolo da solo non si prova,
+    # l'ancora resta l'artista (decisione NIP Collective).
+    class ArtistOnlyClient:
+        def __init__(self):
+            self.queries = []
+
+        def search(self, artist, title, **kw):
+            self.queries.append(artist)
+            return [_f("Altro Artista - Altro Pezzo.mp3")] if artist == "Depeche Mode" else []
+
+    client = ArtistOnlyClient()
+    search_candidates(client, artist="Depeche Mode", title="In Your Room (The Jeep Rock Remix)")
+    assert client.queries[-1] == "Depeche Mode"
+
+
+def test_query_variants_no_title_only_query_for_one_word_titles():
+    # "Air" da solo pescherebbe qualunque file con "air": nessuna variante solo-titolo.
+    assert query_variants("Tanzmusik", "Air")[-1] == "Tanzmusik"
