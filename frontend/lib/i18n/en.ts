@@ -838,6 +838,7 @@ export const en = {
     archivedTooltip: "Archived",
     openOnSpotify: "Open on Spotify",
     openOnSoundcloud: "Open on SoundCloud",
+    openSavedLink: (host: string) => `Open on ${host}`,
     sourceLibrary: "library",
     sourceDownloads: "downloads",
     autoLinkTitle: "Auto-link files",

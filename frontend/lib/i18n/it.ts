@@ -819,6 +819,7 @@ export const it: Dictionary = {
     archivedTooltip: "Scartata (nell'archivio)",
     openOnSpotify: "Apri su Spotify",
     openOnSoundcloud: "Apri su SoundCloud",
+    openSavedLink: (host: string) => `Apri su ${host}`,
     sourceLibrary: "libreria",
     sourceDownloads: "download",
     autoLinkTitle: "Collega file automatico",

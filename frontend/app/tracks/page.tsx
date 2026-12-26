@@ -19,6 +19,7 @@ import { AddToPlaylistMenu } from "@/components/add-to-playlist-menu";
 import { RatingDiamond } from "@/components/rating-diamond";
 import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/cn";
+import { trackSourceLink } from "@/lib/track-source-link";
 
 /**
  * Normalizza una stringa: trim e lowercase. Null diventa stringa vuota.
@@ -162,6 +163,8 @@ function TrackPageInner() {
   const fileArtistMismatch = tagDiffersFromIdentity(track.file_artist, track.artist);
   const fileTitleMismatch = tagDiffersFromIdentity(track.file_title, track.title);
 
+  const source = trackSourceLink(track);
+
   const marginalia = (
     <div className="space-y-4">
       <div className="flex flex-col gap-2">
@@ -201,6 +204,9 @@ function TrackPageInner() {
           )}
           {track.platform === "soundcloud" && track.url && (
             <a href={track.url} target="_blank" rel="noreferrer" className="mt-2 inline-flex"><Button size="sm" variant="outline"><ExternalLink size={14} /> SoundCloud</Button></a>
+          )}
+          {source && (
+            <a href={source.href} target="_blank" rel="noreferrer" title={t.tracks.openSavedLink(source.host)} className="mt-2 inline-flex"><Button size="sm" variant="outline"><ExternalLink size={14} /> {source.host}</Button></a>
           )}
         </div>
       </div>
